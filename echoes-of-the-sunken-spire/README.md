@@ -6,8 +6,13 @@ no engine behind it.
 
 ![Echoes of the Sunken Spire](docs/screenshots/spire-valley.png)
 
-You wake on the green as Kaelen, with a rapier, a buckler, and a bell to ring.
-Climb the Spire, light the way, and find out what is singing underneath it.
+You wake in **Vaeloria Village** as Kaelen, with a rapier, a buckler, and a bell
+to ring. The village is a safe starting hub: six enterable cottages, an inn that
+restores health and elixirs, a forge, market stalls, a well, and two villagers
+who point you toward the north gate. Beyond the palisade, climb the Spire, light
+the way, and find out what is singing underneath it.
+
+![Vaeloria Village](docs/screenshots/vaeloria-village.png)
 
 ---
 

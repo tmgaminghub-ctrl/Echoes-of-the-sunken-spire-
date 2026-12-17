@@ -12,7 +12,7 @@ Windows x64 portable build  (native C++ port)
  folder and it will still run.
 
 
- Requires 64-bit Windows 7 or newer and a mouse. An Xbox-compatible
+ Requires 64-bit Windows 10 or newer and a mouse. An Xbox-compatible
  controller is optional and works at the same time as keyboard+mouse.
 
 ====================================================================
@@ -55,6 +55,10 @@ Windows x64 portable build  (native C++ port)
  TAB / MMB .... lock on             ESC ......... pause
  MOUSE / arrows camera
  Left stick / right stick / A / B / X / Y / LB / RB / Start also work.
+
+ You start in Vaeloria Village, a safe haven. Talk to Mara and Orren with F,
+ rest at the Wayfarer's Hearth inn to restore health/stamina/elixirs, and leave
+ by the north gate when you are ready. Enemies cannot enter the village.
 
  After the title screen, choose one of five classes:
    1 Duelist    rapier + buckler, balanced   Q: Riposte

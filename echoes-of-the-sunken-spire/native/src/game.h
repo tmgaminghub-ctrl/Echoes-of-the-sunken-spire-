@@ -24,11 +24,19 @@ struct StaticProp {
   float cullDist = 90.f;
 };
 
+// A sanctuary keeps hostile AI and enemy projectiles out, while still allowing
+// the player to walk in/out freely. Used by the starting village.
+struct SafeZone {
+  V3 centre;
+  float radius = 0.f;
+};
+
 struct World {
   std::string name;
   std::vector<Collider> colliders;
   std::vector<Plat> platforms;
   std::vector<StaticProp> props;
+  std::vector<SafeZone> safeZones;
   V3 spawn{0, 0, 0};
   float bound = 60.f;
   V3 skyTop{0.35f, 0.55f, 0.85f};
@@ -42,6 +50,25 @@ struct World {
 
   float groundY(float x, float z) const { return groundYFn ? groundYFn(x, z) : 0.f; }
   float (*groundYFn)(float, float) = nullptr;
+
+  bool isSafe(const V3& p) const {
+    for (const SafeZone& s : safeZones)
+      if (s.radius > 0.f && distXZ(p, s.centre) < s.radius) return true;
+    return false;
+  }
+  // Hostile bodies are pushed to the nearest sanctuary edge, never teleported.
+  void keepOut(V3& p, float radius) const {
+    for (const SafeZone& s : safeZones) {
+      float limit = s.radius + radius;
+      float dx = p.x - s.centre.x, dz = p.z - s.centre.z;
+      float d = std::hypot(dx, dz);
+      if (d < limit) {
+        if (d < 0.001f) { dx = 0.f; dz = 1.f; d = 1.f; }
+        p.x = s.centre.x + dx / d * limit;
+        p.z = s.centre.z + dz / d * limit;
+      }
+    }
+  }
 
   Model* terrain = nullptr;
   void addCollider(float x, float z, float r, float h = 2.2f) { colliders.push_back({x, z, r, h}); }

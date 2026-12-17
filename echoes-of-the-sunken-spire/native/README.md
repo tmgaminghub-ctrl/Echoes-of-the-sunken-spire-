@@ -118,10 +118,14 @@ in the `AttackStyle` / `AbilityKind` switches in `game.cpp`.
 Maren the NPC by the gate, and the Hollow King at the back of the yard.
 Lighting all four lanterns spawns the boss.
 
-**Echoes of the Sunken Spire** — Sunlit Valley, the Heartwood canopy, the Glass
-Sinks and the Aethel-Spire itself. Ring the resonance bell, recover three
-echoes (one teaches you to glide), sketch six landmarks, then climb the spiral
-stair to the apex terrace and face the Pale Warden.
+**Echoes of the Sunken Spire** — begins in **Vaeloria Village**, a walled safe
+haven with six enterable cottages, the Wayfarer's Hearth inn (rest restores
+health, stamina and elixirs), Orren's forge, market stalls, a well, lantern-lit
+paths, and two friendly villagers. The north gate opens onto the Sunlit Valley,
+the Heartwood canopy, the Glass Sinks and the Aethel-Spire itself. Ring the
+resonance bell, recover three echoes (one teaches you to glide), sketch six
+landmarks, then climb the spiral stair to the apex terrace and face the Pale
+Warden. Hostile AI and enemy projectiles cannot enter the village sanctuary.
 
 Art is KayKit by Kay Lousberg (CC0) and is loaded straight from the same
 `assets/` folders the browser builds used.

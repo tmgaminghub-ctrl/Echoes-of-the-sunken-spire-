@@ -720,7 +720,7 @@ Actor* Game::nearestEnemyTarget(float maxRange) {
 
 void Game::damagePlayer(float dmg, const V3& fromDir) {
   Player& p = player;
-  if (p.dead || p.invuln > 0) return;
+  if (p.dead || p.invuln > 0 || world.isSafe(p.pos)) return;
   if (p.blocking) {
     // frontal block only
     V3 fwd(std::sin(p.facing), 0, std::cos(p.facing));
@@ -769,11 +769,15 @@ void Game::updateEnemies(float dt) {
     toPlayer.y = 0;
     if (d > 0.001f) toPlayer = normalize(toPlayer);
 
-    if (!e.aggroed && d < c.aggro && !player.dead) {
+    // Sanctuaries are genuine refuges: enemies cannot acquire a target inside
+    // one, and an already-engaged enemy loses interest at the boundary.
+    bool playerSafe = world.isSafe(player.pos);
+    if (!e.aggroed && d < c.aggro && !player.dead && !playerSafe) {
       e.aggroed = true;
       if (e.isBoss()) { bossActive = true; }
     }
-    if (player.dead) e.aggroed = false;
+    if (player.dead || playerSafe) e.aggroed = false;
+    world.keepOut(e.pos, e.radius);
 
     if (e.hurtT > 0) {
       e.hurtT -= dt;
@@ -796,6 +800,7 @@ void Game::updateEnemies(float dt) {
         e.facing = std::atan2(e.wanderDir.x, e.wanderDir.z);
         e.anim.play(assets.clipAny({"Skeletons_Walking", "Walking_A"}), 0.25f, true, 0.8f);
         if (distXZ(e.pos, e.home) > 6.f) e.wanderDir = normalize(e.home - e.pos);
+        world.keepOut(e.pos, e.radius);
       } else {
         e.eVelX = e.eVelZ = 0;
         e.anim.play(assets.clipAny({"Skeletons_Idle", "Idle_A"}), 0.25f, true);
@@ -861,6 +866,7 @@ void Game::updateEnemies(float dt) {
       }
     }
     resolveStatic(e.pos, e.radius);
+    world.keepOut(e.pos, e.radius);
     // enemies stand on terrain *or* on raised platforms (the apex arena, stair tops)
     {
       float sup = 0.f;
@@ -883,9 +889,13 @@ void Game::updateProjectiles(float dt) {
     p.pos += p.vel * dt;
     p.life -= dt;
     if (p.life <= 0) { p.dead = true; continue; }
-    if (!p.fromPlayer && distXZ(p.pos, player.pos) < 0.9f && std::fabs(p.pos.y - (player.pos.y + 1.f)) < 1.6f) {
-      damagePlayer(p.damage, p.vel * -1.f);
-      p.dead = true;
+    if (!p.fromPlayer) {
+      // Hostile shots fade at a sanctuary boundary instead of sniping through it.
+      if (world.isSafe(p.pos)) { p.dead = true; continue; }
+      if (distXZ(p.pos, player.pos) < 0.9f && std::fabs(p.pos.y - (player.pos.y + 1.f)) < 1.6f) {
+        damagePlayer(p.damage, p.vel * -1.f);
+        p.dead = true;
+      }
     }
     if (p.fromPlayer) {
       for (auto& e : enemies) {
@@ -1113,11 +1123,29 @@ void Game::drawScene() {
   // camera (KK_CAMYAW / KK_CAMPITCH / KK_CAMDIST force a fixed framing for screenshots)
   static const char* dbgYaw = getenv("KK_CAMYAW");
   static const char* dbgPitch = getenv("KK_CAMPITCH");
+  static const char* dbgDist = getenv("KK_CAMDIST");
   if (dbgYaw) camYaw = (float)atof(dbgYaw);
   if (dbgPitch) camPitch = (float)atof(dbgPitch);
+  if (dbgDist) camDist = (float)atof(dbgDist);
   V3 lookAt = player.pos + V3(0, 1.65f, 0);
   V3 dir(std::sin(camYaw) * std::cos(camPitch), std::sin(camPitch), std::cos(camYaw) * std::cos(camPitch));
   V3 desired = lookAt + dir * camDist;
+  if (desired.y < lookAt.y - 1.0f) desired.y = lookAt.y - 1.0f;
+  // Keep the follow camera out of cottage walls and the ground. This matters in
+  // the village interiors, where a full-length camera would sit inside masonry.
+  float allowed = camDist;
+  for (int i = 1; i <= 32; i++) {
+    V3 p = lookAt + dir * (camDist * i / 32.f);
+    bool blocked = p.y < world.groundY(p.x, p.z) + 0.3f;
+    if (!blocked) {
+      for (const Collider& c : world.colliders) {
+        float h = c.h > 0 ? c.h : 2.2f;
+        if (p.y < h && std::hypot(p.x - c.x, p.z - c.z) < c.r + 0.25f) { blocked = true; break; }
+      }
+    }
+    if (blocked) { allowed = std::max(1.2f, camDist * (i - 1) / 32.f - 0.15f); break; }
+  }
+  desired = lookAt + dir * allowed;
   if (desired.y < lookAt.y - 1.0f) desired.y = lookAt.y - 1.0f;
   camPos = camPos + (desired - camPos) * 0.35f;
   R.cam.pos = camPos;
@@ -1194,12 +1222,15 @@ void Game::drawScene() {
     if (noTerrain && world.terrain && p.model == world.terrain) continue;
     if (!p.model) continue;
     V3 c = p.xform.translation();
-    float d = length(c - cam.pos);
+    // Use the renderer's live camera, not the stale Game::cam snapshot; otherwise
+    // distant districts (including the starting village) can be culled as "behind".
+    float d = length(c - R.cam.pos);
     if (d > p.cullDist) continue;
-    // cheap bounding-sphere style reject behind the camera
-    V3 toC = c - cam.pos;
-    V3 viewDir = normalize(cam.target - cam.pos);
-    if (dot(normalize(toC), viewDir) < -0.35f && d > 6.f) continue;
+    // cheap bounding-sphere style reject behind the camera. The terrain mesh is
+    // centred on the world origin, so never reject it by its centre alone.
+    V3 toC = c - R.cam.pos;
+    V3 viewDir = normalize(R.cam.target - R.cam.pos);
+    if (p.model != world.terrain && dot(normalize(toC), viewDir) < -0.35f && d > 6.f) continue;
     drawModel(p.model, p.xform, V3(1, 1, 1), 0.f);
   }
 
