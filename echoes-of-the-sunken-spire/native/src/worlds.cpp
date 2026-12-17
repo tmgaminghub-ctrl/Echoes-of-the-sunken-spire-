@@ -19,6 +19,7 @@ static void scatterProps(World& w, Assets& as, const char* name, int count, floa
     float x = std::cos(a) * r, z = std::sin(a) * r;
     if (std::fabs(x) > radius || std::fabs(z) > radius) continue;
     if (avoidR > 0 && std::hypot(x - avoidX, z - avoidZ) < avoidR) continue;
+    if (std::hypot(x, z - 97.f) < 46.f) continue;           // keep Vaeloria Village clear
     if (std::fabs(x) < 2.4f && z > 0 && z < 40) continue;   // keep the road clear
     float s = rng.range(sMin, sMax);
     float rot = rng.range(0, 2 * PI_F);
@@ -32,7 +33,15 @@ static void scatterProps(World& w, Assets& as, const char* name, int count, floa
 static float spireGroundY(float x, float z) {
   float h = std::sin(x * 0.035f) * std::cos(z * 0.03f) * 1.4f;
   h += std::sin(x * 0.011f + 1.7f) * 2.0f + std::cos(z * 0.013f) * 1.6f;
-  // the valley floor is flat around the green, the spire sits on a plateau
+  // Vaeloria Village is a level shelf blended into the surrounding valley, so
+  // cottages, paths and the player all share one predictable walking surface.
+  float dVillage = std::hypot(x, z - 97.f);
+  if (dVillage < 46.f) return 0.f;
+  if (dVillage < 58.f) {
+    float t = (dVillage - 46.f) / 12.f;
+    h *= t * t * (3.f - 2.f * t);
+  }
+  // the spire sits on a plateau
   float dSpire = std::hypot(x, z + 84.f);
   if (dSpire < 40.f) h = 0.f;
   return h * 0.55f;
@@ -53,6 +62,16 @@ class SunkenSpire : public Game {
   V3 echoPos[3] = {V3(-54, 0, 96), V3(-112, 0, -24), V3(104, 0, -30)};
   bool echoGot[3] = {false, false, false};
   const char* echoName[3] = {"Echo of the First Lesson", "Echo of the Growers", "Echo of the Architects"};
+  // ---- Vaeloria Village (starting hub) ----
+  V3 villageCentre{0, 0, 97};
+  V3 innRestPos{-19, 0, 97};        // inside the Wayfarer's Hearth inn
+  V3 elderPos{5.5f, 0, 101.f};      // Mara, by the well
+  V3 smithPos{17.f, 0, 91.f};       // Orren, outside the forge
+  Animator elderAnim, smithAnim;
+  const Model* elderModel = nullptr;
+  const Model* smithModel = nullptr;
+  bool villageWelcomed = false;
+  bool inVillage() const { return distXZ(player.pos, villageCentre) < 40.f; }
   // spire pieces
   V3 gatePos{0, 0, 33.5f};
   V3 bellPos{0, 0, -30.f};
@@ -74,7 +93,8 @@ class SunkenSpire : public Game {
     world.sunColor = V3(1.0f, 0.96f, 0.86f);
     world.sunPower = 1.05f;
     world.ambient = V3(0.44f, 0.48f, 0.56f);
-    world.spawn = V3(0, 0, 96);
+    // Every new journey begins on the village green, facing the north gate.
+    world.spawn = V3(0, 0, 104);
     world.groundYFn = spireGroundY;
 
     // ---------------- clips ----------------
@@ -86,17 +106,17 @@ class SunkenSpire : public Game {
     assets.loadClipPack("anim/Rig_Medium_Special.glb");
 
     // ---------------- Kaelen ----------------
-    player.model = assets.tryLoad("characters/Rogue.glb");
-    if (player.model) player.anim.bind(player.model);
-    player.maxHp = player.hp = 120;
+    // The player's path is chosen on the class picker (or --class). Default is
+    // the Duelist: the original rapier-and-buckler cartographer.
     player.radius = 0.55f;
-    equipWeapon(kRapier);
-    player.shieldModel = assets.prop("shield_B");
-    player.shieldName = "Apprentice's Buckler";
+    applyClass(player.classIndex);
     player.glideUnlocked = false;
+    player.pos = world.spawn;
+    player.pos.y = world.groundY(player.pos.x, player.pos.z);
 
     // ---------------- ground ----------------
     world.buildTerrain(64, 300.f, V3(0.42f, 0.62f, 0.30f), V3(0.72f, 0.70f, 0.52f), 3);
+    buildVillage();
 
     // ---------------- Sunlit Valley greenery ----------------
     scatterProps(world, assets, "Tree_1_A_Color1", 40, 148, 20, 140, 1.4f, 2.4f, 101, true, 0.45f, 0, -84, 34);
@@ -145,7 +165,8 @@ class SunkenSpire : public Game {
     // ---------------- enemies ----------------
     struct Sp { const char* t; float x, z; };
     static const Sp spawns[] = {
-      {"wisp", 18, 74}, {"wisp", -14, 84}, {"sentinel", 34, 58},
+      // The first threats wait beyond the palisade, not on the village green.
+      {"wisp", 32, 56}, {"wisp", -34, 60}, {"sentinel", 46, 58},
       {"stalker", -74, 18}, {"stalker", -84, -18}, {"wisp", -60, -22},
       {"sentinel", -104, -38}, {"acolyte", -96, 26},
       {"stalker", 66, 32}, {"sentinel", 84, 8}, {"acolyte", 92, -18}, {"wisp", 58, -12},
@@ -153,8 +174,204 @@ class SunkenSpire : public Game {
       {nullptr, 0, 0}};
     for (const Sp* s = spawns; s->t; s++) spawnEnemy(s->t, s->x, s->z);
 
-    setObjective("Ring the resonance bell", "North along the Warden's Road");
-    addToasts("VAELORIA - ACT I", 3.2f);
+    setObjective("Ring the resonance bell", "Leave Vaeloria Village by the north gate");
+    addToasts("WELCOME TO VAELORIA VILLAGE - A SAFE HAVEN", 4.f);
+  }
+
+  // ------------------------------------------------------------------
+  // Vaeloria Village — a walkable starting hub built from the existing
+  // KayKit pieces. Local cottage coordinates: front door faces +Z.
+  // ------------------------------------------------------------------
+  void villageProp(const char* name, const V3& local, const Mat4& house,
+                   float scale = 1.f, float extraYaw = 0.f, float cull = 125.f) {
+    if (Model* m = assets.prop(name))
+      world.addProp(m, house * Mat4::translate(local) * Mat4::rotY(extraYaw) *
+                         Mat4::scale(V3(scale, scale, scale)), cull);
+  }
+
+  void villageCottage(const V3& centre, float yaw, bool inn, bool forge) {
+    Mat4 house = Mat4::translate(centre) * Mat4::rotY(yaw);
+    auto worldPoint = [&](float x, float z) { return house.mulPoint(V3(x, 0, z)); };
+    auto solid = [&](float x, float z, float r, float h = 3.6f) {
+      V3 p = worldPoint(x, z); world.addCollider(p.x, p.z, r, h);
+    };
+    // Stone footings and a plank floor. The floor is visual only: the flattened
+    // terrain remains the support surface, so no tiny step can trap the player.
+    villageProp("floor_foundation_allsides", V3(0, -0.02f, 0), house, 1.85f);
+    for (int x = -1; x <= 1; x += 2)
+      for (int z = -1; z <= 1; z += 2)
+        villageProp("floor_wood_large", V3(x * 1.72f, 0.04f, z * 1.72f), house, 0.9f);
+
+    // Four wall runs; the front centre is an actual open arch, not a painted
+    // door. Overlapping circular colliders approximate the solid wall runs
+    // while leaving a generous 2.4 m passage through the arch.
+    const char* side = inn ? "wall_window_open" : "wall";
+    villageProp("wall", V3(-2, 0, -3.5f), house);
+    villageProp("wall", V3( 2, 0, -3.5f), house);
+    villageProp(side, V3(-3.5f, 0, -1.5f), house, 1.f, PI_F / 2);
+    villageProp(side, V3(-3.5f, 0,  1.5f), house, 1.f, PI_F / 2);
+    villageProp(side, V3( 3.5f, 0, -1.5f), house, 1.f, PI_F / 2);
+    villageProp(side, V3( 3.5f, 0,  1.5f), house, 1.f, PI_F / 2);
+    villageProp("wall_window_open", V3(-2.55f, 0, 3.5f), house, 0.72f);
+    villageProp("wall_window_open", V3( 2.55f, 0, 3.5f), house, 0.72f);
+    villageProp("wall_arched", V3(0, 0, 3.5f), house, 0.8f);
+    for (float x = -3.5f; x <= 3.51f; x += 0.9f) solid(x, -3.5f, 0.55f);
+    for (float z = -3.f; z <= 3.01f; z += 0.9f) { solid(-3.5f, z, 0.55f); solid(3.5f, z, 0.55f); }
+    for (float x = 1.65f; x <= 3.51f; x += 0.75f) { solid(-x, 3.5f, 0.45f); solid(x, 3.5f, 0.45f); }
+    // Corner posts and a ridged timber roof made from two sloped plank decks.
+    for (float x : {-3.55f, 3.55f})
+      for (float z : {-3.55f, 3.55f}) villageProp("pillar", V3(x, 0, z), house, 0.42f);
+    if (Model* roof = assets.prop("floor_wood_large_dark")) {
+      for (float s : {-1.f, 1.f}) {
+        Quat q = qFromEulerXYZ(0, 0, s * 0.58f);
+        Mat4 panel = house * Mat4::fromQuatPosScale(q, V3(s * 1.72f, 4.72f, 0), V3(1.02f, 1.f, 2.05f));
+        world.addProp(roof, panel, 150.f);
+      }
+    }
+    villageProp("floor_wood_small_dark", V3(0, 5.68f, 0), house, 0.38f);
+    villageProp("banner_blue", V3(-1.45f, 0.15f, 3.94f), house, 0.72f);
+    villageProp("banner_blue", V3( 1.45f, 0.15f, 3.94f), house, 0.72f);
+    villageProp("lantern_standing", V3(-1.55f, 0, 4.35f), house, 0.9f);
+    villageProp("lantern_standing", V3( 1.55f, 0, 4.35f), house, 0.9f);
+    villageProp("barrel_small", V3(2.8f, 0, 4.4f), house, 0.75f);
+    solid(2.8f, 4.4f, 0.65f, 1.6f);
+
+    if (inn) {
+      villageProp("bed_decorated", V3(-1.9f, 0.08f, -1.8f), house, 0.9f);
+      villageProp("table_medium_decorated_a", V3(1.65f, 0.08f, -1.5f), house, 0.9f);
+      villageProp("chair", V3(1.65f, 0.08f, 0.1f), house, 0.9f, PI_F);
+      villageProp("chest", V3(2.45f, 0.08f, -2.55f), house, 0.8f);
+      villageProp("wall_shelves", V3(0, 0, -3.05f), house, 0.8f);
+      solid(-1.9f, -1.8f, 1.1f, 1.5f); solid(1.65f, -1.5f, 0.9f, 1.2f);
+    } else if (forge) {
+      villageProp("table_medium", V3(-1.8f, 0.08f, -1.6f), house, 1.1f);
+      villageProp("crates_stacked", V3(2.1f, 0.08f, -2.1f), house, 0.85f);
+      villageProp("barrel_large", V3(2.35f, 0.08f, 0.4f), house, 0.7f);
+      villageProp("chest_gold", V3(-2.2f, 0.08f, 1.5f), house, 0.8f);
+      solid(-1.8f, -1.6f, 1.1f, 1.3f); solid(2.1f, -2.1f, 0.95f, 2.f);
+    } else {
+      villageProp("bed_floor", V3(-1.9f, 0.08f, -1.9f), house, 0.9f);
+      villageProp("table_small_decorated_a", V3(1.8f, 0.08f, -1.8f), house, 0.9f);
+      villageProp("chest", V3(2.35f, 0.08f, 1.6f), house, 0.75f);
+      solid(-1.9f, -1.9f, 1.f, 1.2f); solid(1.8f, -1.8f, 0.8f, 1.2f);
+    }
+  }
+
+  void buildVillage() {
+    // The sanctuary matches the palisade. Enemies and hostile projectiles are
+    // excluded by the shared World safe-zone rules, not by invisible walls.
+    world.safeZones.push_back({villageCentre, 40.f});
+
+    // Paved green and the north/south high street. Individual path stones are
+    // slightly irregular so the hub reads as a village rather than a grid.
+    RNG rng(7331);
+    for (float x = -8.f; x <= 8.1f; x += 2.f)
+      for (float z = 89.f; z <= 105.1f; z += 2.f) {
+        const char* tile = (rng.irange(0, 3) == 0) ? "path_b" : "path_a";
+        if (Model* m = assets.prop(tile))
+          world.addProp(m, Mat4::translate(V3(x, 0.015f, z)) * Mat4::rotY(rng.range(-0.08f, 0.08f)) *
+                             Mat4::scale(V3(1.08f, 1.f, 1.08f)), 115.f);
+      }
+    for (float z = 66.f; z <= 128.f; z += 1.85f) {
+      if (z > 87.f && z < 107.f) continue;
+      for (float x : {-0.95f, 0.95f})
+        if (Model* m = assets.prop("path_c"))
+          world.addProp(m, Mat4::translate(V3(x, 0.02f, z)) * Mat4::scale(V3(1.02f, 1.f, 1.02f)), 120.f);
+    }
+    // East-west lane linking the inn and forge doors.
+    for (float x = -14.f; x <= 14.f; x += 1.85f)
+      for (float z : {96.1f, 97.9f})
+        if (Model* m = assets.prop("path_a"))
+          world.addProp(m, Mat4::translate(V3(x, 0.02f, z)), 115.f);
+
+    // Six enterable buildings around the green. Front doors face the square.
+    villageCottage(V3(-18, 0, 97), PI_F / 2, true, false);    // Wayfarer's Hearth inn
+    villageCottage(V3( 18, 0, 97), -PI_F / 2, false, true);   // Orren's forge
+    villageCottage(V3(-17, 0, 78), 0.32f, false, false);
+    villageCottage(V3( 17, 0, 78), -0.32f, false, false);
+    villageCottage(V3(-18, 0, 116), PI_F - 0.28f, false, false);
+    villageCottage(V3( 18, 0, 116), PI_F + 0.28f, false, false);
+
+    // Village well: a stone ring, timber posts and a little plank canopy.
+    Mat4 well = Mat4::translate(V3(0, 0, 97));
+    for (int i = 0; i < 10; i++) {
+      float a = i / 10.f * 2 * PI_F;
+      villageProp("wall_half", V3(std::cos(a) * 1.65f, 0, std::sin(a) * 1.65f), well,
+                  0.42f, -a + PI_F / 2);
+    }
+    for (float x : {-1.5f, 1.5f}) villageProp("pillar", V3(x, 0, 0), well, 0.3f);
+    if (Model* roof = assets.prop("floor_wood_large_dark"))
+      world.addProp(roof, well * Mat4::translate(V3(0, 3.1f, 0)) * Mat4::scale(V3(1.05f, 1.f, 0.8f)), 120.f);
+    villageProp("lantern_hanging", V3(0, 1.8f, 0), well, 0.8f);
+    world.addCollider(0, 97, 2.05f, 1.4f);
+
+    // Market stalls beside the well, with goods and a place to walk behind them.
+    for (float s : {-1.f, 1.f}) {
+      Mat4 stall = Mat4::translate(V3(s * 7.2f, 0, 91.5f)) * Mat4::rotY(s * 0.18f);
+      villageProp("table_long_tablecloth", V3(0, 0, 0), stall, 0.9f);
+      villageProp("crates_stacked", V3(-1.7f, 0, -1.3f), stall, 0.65f);
+      villageProp("barrel_small_stack", V3(1.7f, 0, -1.3f), stall, 0.65f);
+      villageProp("banner_yellow", V3(0, 0.1f, -1.6f), stall, 0.75f);
+      V3 p = stall.mulPoint(V3(0, 0, 0)); world.addCollider(p.x, p.z, 1.35f, 1.2f);
+    }
+    for (float s : {-1.f, 1.f}) {
+      Mat4 bench = Mat4::translate(V3(s * 6.5f, 0, 103.5f)) * Mat4::rotY(s * PI_F / 2);
+      villageProp("bench_decorated", V3(0, 0, 0), bench, 1.2f);
+      V3 p = bench.mulPoint(V3(0, 0, 0)); world.addCollider(p.x, p.z, 0.9f, 0.7f);
+      villageProp("post_lantern", V3(s * 10.5f, 0, 87.5f), Mat4(), 1.f);
+      villageProp("post_lantern", V3(s * 10.5f, 0, 106.5f), Mat4(), 1.f);
+      world.addCollider(s * 10.5f, 87.5f, 0.35f, 3.3f);
+      world.addCollider(s * 10.5f, 106.5f, 0.35f, 3.3f);
+    }
+
+    // Palisade with broad north/south gates and two side footpaths. Fence runs
+    // use overlapping low colliders; gate openings remain completely clear.
+    auto fenceRun = [&](V3 a, V3 b) {
+      float len = distXZ(a, b); int n = std::max(1, (int)std::ceil(len / 3.8f));
+      float yaw = std::atan2(b.x - a.x, b.z - a.z) + PI_F / 2;
+      for (int i = 0; i < n; i++) {
+        float t = (i + 0.5f) / n; V3 p = lerp(a, b, t);
+        if (Model* m = assets.prop("fence"))
+          world.addProp(m, Mat4::translate(p) * Mat4::rotY(yaw) * Mat4::scale(V3(len / n / 4.f, 1.f, 1.f)), 140.f);
+      }
+      int solids = std::max(1, (int)std::ceil(len / 1.2f));
+      for (int i = 0; i <= solids; i++) { V3 p = lerp(a, b, i / (float)solids); world.addCollider(p.x, p.z, 0.42f, 2.2f); }
+    };
+    fenceRun(V3(-30, 0, 67), V3(-5, 0, 67)); fenceRun(V3(5, 0, 67), V3(30, 0, 67));
+    fenceRun(V3(-30, 0, 127), V3(-5, 0, 127)); fenceRun(V3(5, 0, 127), V3(30, 0, 127));
+    fenceRun(V3(-30, 0, 67), V3(-30, 0, 92)); fenceRun(V3(-30, 0, 102), V3(-30, 0, 127));
+    fenceRun(V3(30, 0, 67), V3(30, 0, 92)); fenceRun(V3(30, 0, 102), V3(30, 0, 127));
+    for (float z : {67.f, 127.f}) {
+      if (Model* m = assets.prop("arch_gate"))
+        world.addProp(m, Mat4::translate(V3(0, 0, z)) * Mat4::scale(V3(2.4f, 1.25f, 1.4f)), 170.f);
+      for (float s : {-1.f, 1.f}) {
+        villageProp("post_lantern", V3(s * 4.8f, 0, z), Mat4(), 1.f);
+        world.addCollider(s * 4.8f, z, 0.4f, 3.3f);
+      }
+    }
+    // Gate signs are physical plaques; the HUD names the hub when inside.
+    villageProp("plaque", V3(-5.4f, 1.1f, 68.2f), Mat4(), 1.f, PI_F);
+    villageProp("plaque", V3(5.4f, 1.1f, 125.8f), Mat4(), 1.f);
+
+    // Kitchen gardens and a few shade trees, kept out of the streets/doors.
+    for (float s : {-1.f, 1.f}) {
+      for (int i = 0; i < 5; i++) {
+        float x = s * (23.5f + (i % 2) * 1.4f), z = 84.f + i * 7.f;
+        villageProp("Bush_2_A_Color1", V3(x, 0, z), Mat4(), 0.9f);
+        villageProp("Grass_1_B_Color1", V3(x + s * 1.5f, 0, z + 1.2f), Mat4(), 0.8f);
+      }
+      villageProp("Tree_2_A_Color1", V3(s * 24, 0, 111), Mat4(), 1.35f);
+      world.addCollider(s * 24, 111, 0.8f, 8.f);
+    }
+
+    // Two friendly villagers use the same skeleton/animation system as classes.
+    elderModel = assets.tryLoad("characters/Rogue_Hooded.glb");
+    smithModel = assets.tryLoad("characters/Knight.glb");
+    elderAnim.bind(elderModel); smithAnim.bind(smithModel);
+    elderAnim.play(assets.clipAny({"Idle_A", "Skeletons_Idle"}), 0.1f, true, 0.85f);
+    smithAnim.play(assets.clipAny({"Idle_A", "Skeletons_Idle"}), 0.1f, true, 0.7f);
+    elderPos.y = world.groundY(elderPos.x, elderPos.z);
+    smithPos.y = world.groundY(smithPos.x, smithPos.z);
   }
 
   void buildSpire() {
@@ -218,6 +435,10 @@ class SunkenSpire : public Game {
 
   std::string interactPrompt() override {
     if (dialogue.active) return "";
+    // Village conversations/rest take priority over the nearby sketch marker.
+    if (distXZ(player.pos, elderPos) < 3.2f) return "Talk to Mara";
+    if (distXZ(player.pos, smithPos) < 3.2f) return "Talk to Orren";
+    if (distXZ(player.pos, innRestPos) < 4.2f && player.pos.x < -15.f) return "Rest at the Wayfarer's Hearth";
     // landmarks
     for (int i = 0; i < 6; i++) {
       if (!sketched[i] && distXZ(player.pos, V3(lmX[i], 0, lmZ[i])) < 12.f) {
@@ -239,6 +460,31 @@ class SunkenSpire : public Game {
   }
 
   void onInteract() override {
+    // ---- Vaeloria Village services ----
+    if (distXZ(player.pos, elderPos) < 3.2f) {
+      say("Mara", {
+        "Welcome back to Vaeloria, cartographer. The palisade still holds, and nothing hostile crosses it.",
+        "Rest at the Wayfarer's Hearth to the west whenever you need your strength and elixirs restored.",
+        "When you are ready, take the north gate and follow the Warden's Road to the resonance bell."
+      });
+      return;
+    }
+    if (distXZ(player.pos, smithPos) < 3.2f) {
+      say("Orren", {
+        "That weapon suits you. Keep it sharp and the valley will think twice.",
+        "Wisps drift beyond the north gate. Sentinels punish standing still, so dodge through their swings.",
+        "If the road goes badly, come home. The village is safe."
+      });
+      return;
+    }
+    if (distXZ(player.pos, innRestPos) < 4.2f && player.pos.x < -15.f) {
+      player.hp = player.maxHp;
+      player.stamina = player.maxStamina;
+      player.elixirs = 3;
+      player.dead = false;
+      addToasts("RESTED AT THE WAYFARER'S HEARTH - HEALTH AND ELIXIRS RESTORED", 3.2f);
+      return;
+    }
     // sketches first
     for (int i = 0; i < 6; i++) {
       if (!sketched[i] && distXZ(player.pos, V3(lmX[i], 0, lmZ[i])) < 12.f) {
@@ -297,8 +543,11 @@ class SunkenSpire : public Game {
   }
 
   void onUpdate(float dt) override {
+    elderAnim.update(dt);
+    smithAnim.update(dt);
     // zone labels
-    if (distXZ(player.pos, V3(-96, 0, -4)) < 60.f) zoneName = "Whispering Canopy";
+    if (inVillage()) zoneName = "Vaeloria Village - Safe Haven";
+    else if (distXZ(player.pos, V3(-96, 0, -4)) < 60.f) zoneName = "Whispering Canopy";
     else if (distXZ(player.pos, V3(96, 0, -4)) < 60.f) zoneName = "Glass Sinks";
     else if (distXZ(player.pos, V3(0, 0, -84)) < 46.f) zoneName = "Aethel-Spire";
     else zoneName = "Sunlit Valley";
@@ -327,6 +576,14 @@ class SunkenSpire : public Game {
       say("Lyra", {"It has not fallen. It has stopped. That is different, and better.",
                    "Put the echoes down, cartographer. Draw the last thing you have to draw."});
     }
+  }
+
+  void drawExtra3D() override {
+    // Friendly villagers are animated characters, not static props.
+    if (elderModel)
+      drawModel(elderModel, Mat4::translate(elderPos) * Mat4::rotY(-0.7f), V3(1, 1, 1), 0.f, &elderAnim.jointMat);
+    if (smithModel)
+      drawModel(smithModel, Mat4::translate(smithPos) * Mat4::rotY(2.2f), V3(1, 1, 1), 0.f, &smithAnim.jointMat);
   }
 
   void drawHudExtra() override {
