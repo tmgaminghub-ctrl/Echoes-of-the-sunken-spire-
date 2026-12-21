@@ -300,6 +300,94 @@ void Game::beginPlay() {
 
 void Game::startTitle() { titleScreen = true; }
 
+void Game::respawn() {
+  Player& p = player;
+  p.dead = false;
+  p.deadT = 0;
+  p.hp = p.maxHp;
+  p.stamina = p.maxStamina;
+  p.state = ActorState::Idle;
+  p.pos = world.spawn;
+  p.pos.y = world.groundY(p.pos.x, p.pos.z);
+  p.vel = V3(0, 0, 0);
+  p.vy = 0;
+  p.grounded = true;
+  p.invuln = 1.2f;
+  p.lockOn = false;
+  p.lockTarget = nullptr;
+  p.combo = 0;
+  p.attackT = 0;
+  p.hurtT = 0;
+  p.flashTint = 0;
+  dialogue.active = false;
+  camYaw = 0.f;
+  camPos = p.pos + V3(0, 4.f, camDist);
+  if (p.anim.model) p.anim.play(assets.clipAny({"Idle_A", "Skeletons_Idle"}), 0.1f, true);
+  addToasts("RETURNED TO VAELORIA - THE VILLAGE HOLDS WHAT YOU CARRY", 3.4f);
+}
+
+// One complete frame of game logic: screen input (title / class picker / pause
+// / interact) followed by simulation. The executable loop and the automated
+// playthrough both drive this, so tests always exercise the shipped code path.
+void Game::runFrame(float dt) {
+  Input& in = this->in;
+  if (titleScreen) {
+    if (in.hit(KEY_ENTER) || in.hit(KEY_SPACE) || in.mouseHit(0)) {
+      in.mousePressed[0] = false;
+      in.padMousePressed[0] = false;
+      openClassSelect();
+    }
+    if (in.hit(KEY_ESC)) in.quit = true;
+  } else if (classSelect) {
+    updateClassSelect();
+  } else {
+    if (in.hit(KEY_ESC)) {
+      if (won) {
+        in.quit = true;   // "ESC TO LEAVE" on the victory screen
+      } else {
+        paused = !paused;
+      }
+    }
+    if (in.hit(KEY_F)) {
+      if (dialogue.active) advanceDialogue();
+      else onInteract();
+    }
+  }
+
+  if (!paused) {
+    float wdt = dt;
+    if (hitstop > 0) {
+      hitstop = std::max(0.f, hitstop - dt);
+      wdt = dt * 0.15f;
+    }
+    time += dt;
+    if (!titleScreen && !classSelect) {
+      updatePlayer(wdt);
+      updateEnemies(wdt);
+      updateProjectiles(wdt);
+      resolveBodies();
+      onUpdate(wdt);
+    } else if (classSelect) {
+      // slow orbit around the previewed character
+      camYaw += dt * 0.35f;
+      camDist = 6.5f;
+      camPitch = 0.2f;
+      player.anim.update(dt);
+    } else {
+      // idle orbit behind the title
+      camYaw += dt * 0.12f;
+      camDist = 12.f;
+      camPitch = 0.28f;
+      player.anim.update(dt);
+    }
+    for (auto& t : toasts) t.life -= dt;
+    toasts.erase(std::remove_if(toasts.begin(), toasts.end(),
+                                [](const Toast& t) { return t.life <= 0; }),
+                 toasts.end());
+    shakeAmt *= std::pow(0.004f, dt);
+  }
+}
+
 // ============================================================ gear
 WeaponDef kRapier{"Heirloom Iron Rapier", "wargear/sword_D.gltf", 1.05f, 2.5f, 1.15f, V3(2.876f, 0.f, 1.84f), 1.f, 0.72f};
 WeaponDef kLongsword{"Hollowmere Longsword", "weapons/sword_1handed.gltf", 1.0f, 2.4f, 1.0f, V3(2.876f, 0.f, 1.84f), 1.f, 0.75f};
@@ -465,6 +553,13 @@ void Game::meleeArc(const V3& origin, const V3& dir, float range, float cosLimit
 void Game::updatePlayer(float dt) {
   Player& p = player;
   if (p.dead) {
+    // Death is a pause, not a dead end: the body waits for F (or the gamepad
+    // B button, which lands on KEY_F) and respawn() walks it back to Vaeloria.
+    p.deadT += dt;
+    if (in.hit(KEY_F) && p.deadT > 0.8f) {
+      respawn();
+      return;
+    }
     p.anim.update(dt);
     return;
   }
@@ -524,7 +619,8 @@ void Game::updatePlayer(float dt) {
   // ---- vertical ----
   if (p.grounded) p.coyote = 0.14f;
   else p.coyote = std::max(0.f, p.coyote - dt);
-  if (in.hit(KEY_SPACE) && !dlg && !paused) p.jumpBuffer = 0.16f;
+  if (in.hit(KEY_SPACE) && !dlg && !paused &&
+      (length(move) > 0.2f || !p.grounded)) p.jumpBuffer = 0.16f;
   else p.jumpBuffer = std::max(0.f, p.jumpBuffer - dt);
   if (p.jumpBuffer > 0 && !p.dead) {
     bool groundJump = p.coyote > 0;
@@ -732,7 +828,13 @@ void Game::damagePlayer(float dmg, const V3& fromDir) {
   p.hp -= dmg;
   p.flashTint = 0.25f;
   shakeAmt = std::max(shakeAmt, 0.6f);
-  if (p.hp <= 0) { p.hp = 0; p.dead = true; p.state = ActorState::Dead; }
+  if (p.hp <= 0) {
+    p.hp = 0;
+    p.dead = true;
+    p.deadT = 0;
+    p.state = ActorState::Dead;
+    dialogue.active = false;   // never leave a corpse reading dialogue
+  }
 }
 
 // ============================================================ enemies
@@ -763,6 +865,20 @@ void Game::updateEnemies(float dt) {
       continue;
     }
     const EnemyCfg& c = *e.cfg;
+    // An enemy knocked below an elevated post (the apex arena) can never climb
+    // back: after a grace period, return it home instead of stranding it at
+    // the base where it would swing at the floor forever.
+    if (e.pos.y < e.home.y - 1.5f &&
+        e.home.y > world.groundY(e.pos.x, e.pos.z) + 1.5f) {
+      e.fallT += dt;
+      if (e.fallT > 3.f) {
+        e.pos = e.home;
+        e.fallT = 0;
+        e.aggroed = false;
+      }
+    } else {
+      e.fallT = 0;
+    }
     e.flashTint = std::max(0.f, e.flashTint - dt);
     float d = distXZ(player.pos, e.pos);
     V3 toPlayer = player.pos - e.pos;
@@ -777,6 +893,11 @@ void Game::updateEnemies(float dt) {
       if (e.isBoss()) { bossActive = true; }
     }
     if (player.dead || playerSafe) e.aggroed = false;
+    // Leash: pursuit ends a sensible distance from the patrol post, so a
+    // chase can never drag a guard across half the map (or the Warden off
+    // its arena). The idle branch below walks them home.
+    if (e.aggroed && distXZ(e.pos, e.home) > (e.isBoss() ? 26.f : 42.f))
+      e.aggroed = false;
     world.keepOut(e.pos, e.radius);
 
     if (e.hurtT > 0) {
@@ -835,7 +956,8 @@ void Game::updateEnemies(float dt) {
           pr.damage = c.damage;
           pr.fromPlayer = false;
           projectiles.push_back(pr);
-        } else if (distXZ(player.pos, e.pos) < c.reach + 0.6f) {
+        } else if (distXZ(player.pos, e.pos) < c.reach + 0.6f &&
+                   std::fabs(e.pos.y - player.pos.y) <= 3.f) {
           damagePlayer(c.damage, e.pos - player.pos);
         }
       }
@@ -847,7 +969,8 @@ void Game::updateEnemies(float dt) {
       continue;
     }
 
-    if (e.cooldownT <= 0.f && d < c.reach + (c.ranged ? 3.f : 0.6f) && d > 0.3f) {
+    if (e.cooldownT <= 0.f && d < c.reach + (c.ranged ? 3.f : 0.6f) && d > 0.3f &&
+        std::fabs(e.pos.y - player.pos.y) <= 3.f) {
       e.state = ActorState::Attack;
       e.attackT = 0;
       e.hitApplied = false;
@@ -856,10 +979,22 @@ void Game::updateEnemies(float dt) {
       float sp = c.speed * (e.state == ActorState::Attack ? 0.2f : 1.f);
       if (length(move) > 0.05f) {
         move = normalize(move);
-        e.pos += move * sp * dt;
-        e.eVelX = move.x * sp;
-        e.eVelZ = move.z * sp;
-        e.anim.play(assets.clipAny({"Skeletons_Walking", "Walking_A"}), 0.2f, true, 0.9f);
+        // refuse ledges: a chase must never walk the Warden (or any guard)
+        // off its arena - enemies cannot climb back up
+        float nx = e.pos.x + move.x * sp * dt, nz = e.pos.z + move.z * sp * dt;
+        float sup = 0.f;
+        bool onPlat = false;
+        groundSupport(sup, onPlat, nx, nz, e.pos.y, -1.f);
+        if (e.pos.y - sup <= 1.5f) {
+          e.pos.x = nx;
+          e.pos.z = nz;
+          e.eVelX = move.x * sp;
+          e.eVelZ = move.z * sp;
+          e.anim.play(assets.clipAny({"Skeletons_Walking", "Walking_A"}), 0.2f, true, 0.9f);
+        } else {
+          e.eVelX = e.eVelZ = 0;
+          e.anim.play(assets.clipAny({"Skeletons_Idle", "Idle_A"}), 0.2f, true);
+        }
       } else {
         e.eVelX = e.eVelZ = 0;
         e.anim.play(assets.clipAny({"Skeletons_Idle", "Idle_A"}), 0.2f, true);
@@ -877,10 +1012,29 @@ void Game::updateEnemies(float dt) {
     e.anim.update(dt);
   }
 
-  // clear out corpses after the death animation
-  enemies.erase(std::remove_if(enemies.begin(), enemies.end(),
-                               [](const Enemy& e) { return e.dead && e.deathT > 3.0f; }),
-                enemies.end());
+  // clear out corpses after the death animation. erase() shifts the elements
+  // behind the removed slot, so any raw pointers into the vector (the boss bar,
+  // the player's lock-on) must be re-resolved by uid or they dangle.
+  auto isGone = [](const Enemy& e) { return e.dead && e.deathT > 3.0f; };
+  if (std::any_of(enemies.begin(), enemies.end(), isGone)) {
+    int bossU = 0, lockU = 0;
+    if (boss)
+      for (auto& e : enemies)
+        if (&e == boss) { bossU = e.uid; break; }
+    if (player.lockTarget)
+      for (auto& e : enemies)
+        if ((Actor*)&e == player.lockTarget) { lockU = e.uid; break; }
+    enemies.erase(std::remove_if(enemies.begin(), enemies.end(), isGone),
+                  enemies.end());
+    boss = nullptr;
+    if (bossU)
+      for (auto& e : enemies)
+        if (e.uid == bossU) { boss = &e; break; }
+    player.lockTarget = nullptr;
+    if (lockU)
+      for (auto& e : enemies)
+        if (e.uid == lockU) { player.lockTarget = &e; break; }
+  }
 }
 
 void Game::updateProjectiles(float dt) {
@@ -1038,7 +1192,7 @@ void Game::useAbility() {
         if (e.dead) continue;
         V3 to = e.pos - p.pos; to.y = 0;
         float d = length(to);
-        if (d < 3.4f && d > 0.01f) {
+        if (d < 3.4f && d > 0.01f && std::fabs(e.pos.y - p.pos.y) <= 3.f) {
           V3 n = to / d;
           e.pos += n * 1.6f;
           e.eVelX = n.x * 6.f; e.eVelZ = n.z * 6.f;
@@ -1065,7 +1219,7 @@ void Game::useAbility() {
         if (e.dead) continue;
         V3 to = e.pos - p.pos; to.y = 0;
         float d = length(to);
-        if (d < 3.4f && d > 0.01f) {
+        if (d < 3.4f && d > 0.01f && std::fabs(e.pos.y - p.pos.y) <= 3.f) {
           V3 n = to / d;
           e.pos += n * 1.2f;
           e.hurtT = std::max(e.hurtT, 0.5f);
@@ -1526,6 +1680,13 @@ void Game::drawHud() {
     R.rect(0, 0, R.W, R.H, rgba32(6, 10, 16, 190));
     R.textCenter(R.W / 2, R.H / 2 - S(16), "PAUSED", rgba32(245, 240, 225), S(2));
     R.textCenter(R.W / 2, R.H / 2 + S(10), "ESC TO RESUME", rgba32(200, 210, 225), S(1));
+  }
+
+  if (player.dead) {
+    R.rect(0, 0, R.W, R.H, rgba32(46, 8, 10, 175));
+    R.textCenter(R.W / 2, R.H / 2 - S(10), "YOU HAVE FALLEN", rgba32(244, 224, 218), S(2));
+    R.textCenter(R.W / 2, R.H / 2 + S(16), "PRESS F TO RETURN TO VAELORIA",
+                 rgba32(222, 196, 190), S(1));
   }
 
   if (won) {

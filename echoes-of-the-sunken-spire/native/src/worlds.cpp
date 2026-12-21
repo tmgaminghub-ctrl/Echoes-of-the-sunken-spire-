@@ -429,11 +429,12 @@ class SunkenSpire : public Game {
       world.addProp(apex, Mat4::translate(V3(-7, arenaY - 0.4f, -84.f)) * Mat4::scale(V3(3.4f, 1.2f, 5.2f)), 260.f);
       world.addProp(apex, Mat4::translate(V3(0, arenaY - 0.4f, -77.f)) * Mat4::scale(V3(5.2f, 1.2f, 3.4f)), 260.f);
       world.addProp(apex, Mat4::translate(V3(0, arenaY - 0.4f, -91.f)) * Mat4::scale(V3(5.2f, 1.2f, 3.4f)), 260.f);
-      world.platforms.push_back({0, -84.f, 34.f, 34.f, arenaY + 0.8f, 20.f, false, true});
+      world.platforms.push_back({0, -84.f, 34.f, 34.f, arenaY + 0.8f, 17.5f, false, true});
     }
   }
 
   std::string interactPrompt() override {
+    if (player.dead) return "";
     if (dialogue.active) return "";
     // Village conversations/rest take priority over the nearby sketch marker.
     if (distXZ(player.pos, elderPos) < 3.2f) return "Talk to Mara";
@@ -460,6 +461,7 @@ class SunkenSpire : public Game {
   }
 
   void onInteract() override {
+    if (player.dead) return;   // a fallen cartographer rings no bells
     // ---- Vaeloria Village services ----
     if (distXZ(player.pos, elderPos) < 3.2f) {
       say("Mara", {

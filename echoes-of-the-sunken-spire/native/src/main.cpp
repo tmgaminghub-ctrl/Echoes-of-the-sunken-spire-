@@ -299,67 +299,13 @@ int main(int argc, char** argv) {
       game->in.padMousePressed[0] = false;
       game->locked = true;
     }
-    if (game->titleScreen) {
-      if (in.hit(KEY_ENTER) || in.hit(KEY_SPACE) || in.mouseHit(0)) {
-        game->in.mousePressed[0] = false;
-        game->in.padMousePressed[0] = false;
-        game->openClassSelect();
-      }
-      if (in.hit(KEY_ESC)) break;
-    } else if (game->classSelect) {
-      game->updateClassSelect();
-    } else {
-      if (in.hit(KEY_ESC)) {
-        if (game->paused) {
-          game->paused = false;
-          plat::setMouseCapture(true);
-        } else {
-          game->paused = true;
-          plat::setMouseCapture(false);
-        }
-      }
-      if (in.hit(KEY_F)) {
-        if (game->dialogue.active) game->advanceDialogue();
-        else game->onInteract();
-      }
-    }
-
-    // ---- simulate ----
+    // Screen input (title / picker / pause / interact) and simulation both
+    // live in Game::runFrame so the automated playthrough exercises exactly
+    // the code the executable runs.
+    bool wasPaused = game->paused;
     auto tUp0 = std::chrono::high_resolution_clock::now();
-    if (!game->paused) {
-      float wdt = dt;
-      if (game->hitstop > 0) {
-        game->hitstop = std::max(0.f, game->hitstop - dt);
-        wdt = dt * 0.15f;
-      }
-      game->time += dt;
-      if (!game->titleScreen && !game->classSelect) {
-        game->updatePlayer(wdt);
-        game->updateEnemies(wdt);
-        game->updateProjectiles(wdt);
-        game->resolveBodies();
-        game->onUpdate(wdt);
-      } else if (game->classSelect) {
-        // slow orbit around the previewed character
-        game->camYaw += dt * 0.35f;
-        game->camDist = 6.5f;
-        game->camPitch = 0.2f;
-        game->player.anim.update(dt);
-      } else {
-        // idle orbit behind the title
-        game->camYaw += dt * 0.12f;
-        game->camDist = 12.f;
-        game->camPitch = 0.28f;
-        game->player.anim.update(dt);
-      }
-      // toasts
-      for (auto& t : game->toasts) t.life -= dt;
-      game->toasts.erase(std::remove_if(game->toasts.begin(), game->toasts.end(),
-                                        [](const Game::Toast& t) { return t.life <= 0; }),
-                         game->toasts.end());
-      // shake decay
-      game->shakeAmt *= std::pow(0.004f, dt);
-    }
+    game->runFrame(dt);
+    if (game->paused != wasPaused) plat::setMouseCapture(!game->paused);
 
     if (getenv("KK_PROFILE")) {
       accU += std::chrono::duration<double, std::milli>(
