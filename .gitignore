@@ -1,0 +1,10 @@
+# local build/tooling scratch (zig, extracted assets, embed output, test runs)
+.tooling/
+
+# native build outputs
+echoes-of-the-sunken-spire/native/build/
+echoes-of-the-sunken-spire/native/spire
+echoes-of-the-sunken-spire/native/playthrough
+
+# node
+node_modules/
