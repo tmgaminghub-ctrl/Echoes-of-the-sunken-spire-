@@ -171,6 +171,7 @@ struct Player : Actor {
   int jumpsLeft = 1;
   bool gliding = false;
   float airTime = 0;
+  float deadT = 0;                 // seconds since death (respawn prompt delay)
   bool onPlatform = false;
   float platformY = 0;
 
@@ -228,6 +229,7 @@ struct Enemy : Actor {
   V3 home{0, 0, 0};
   float eVelX = 0, eVelZ = 0;
   float wanderT = 0;
+  float fallT = 0;                  // time spent below an elevated post
   V3 wanderDir{0, 0, 0};
   float circleDir = 1, circleT = 2;
   float castT = 0;
@@ -299,7 +301,8 @@ class Game {
 
   // shared engine
   void init(const std::string& dataRoot, int rw, int rh, bool headless);
-  void runFrame(float dt);
+  void runFrame(float dt);          // one full frame: screen input + simulation
+  void respawn();                   // death -> back to the village spawn
   void drawScene();
   void drawHud();
   void updatePlayer(float dt);
