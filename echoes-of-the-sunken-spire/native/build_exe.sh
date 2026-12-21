@@ -48,12 +48,16 @@ python3 tools/embed_assets.py --assets "$WEB/public/assets" --game "$GAME" --out
 echo "=== $GAME: compiling resources (icon + version info)"
 $RC_WIN -I win -i "win/$GAME.rc" -O coff -o "$B/app.res"
 
+# src/playthrough.cpp carries the automated test driver and its own main();
+# it must not link into either binary.
+SOURCES=$(ls src/*.cpp | grep -v playthrough.cpp)
+
 echo "=== $GAME: compiling Windows x64 -> $OUT/$NAME.exe"
 $CXX_WIN $FLAGS $WFLAGS -I src -o "$OUT/$NAME.exe" \
-    src/*.cpp "$B/assets_index.cpp" "$B/assets_blob.o" "$B/app.res" $WLIBS
+    $SOURCES "$B/assets_index.cpp" "$B/assets_blob.o" "$B/app.res" $WLIBS
 
 echo "=== $GAME: linux self-test binary (same embedded assets)"
-g++ $FLAGS -I src -o "$B/kaykit-linux" src/*.cpp "$B/assets_index.cpp" \
+g++ $FLAGS -I src -o "$B/kaykit-linux" $SOURCES "$B/assets_index.cpp" \
     "$B/assets_blob.o" -lX11 -pthread
 
 ls -la "$OUT/$NAME.exe"
